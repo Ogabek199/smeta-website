@@ -19,6 +19,7 @@ dist-ssr
 *.pem
 *.key
 credentials.json
+.vercel
 
 .vscode/*
 !.vscode/extensions.json

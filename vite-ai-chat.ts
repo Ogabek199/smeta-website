@@ -319,37 +319,31 @@ async function askOpenAi(env: ChatEnv, lang: string, context: string, messages: 
   };
 }
 
-async function handleChat(req: IncomingMessage, res: ServerResponse, env: ChatEnv) {
-  if (req.method === "OPTIONS") {
-    res.statusCode = 204;
-    res.end();
-    return;
-  }
-  if (req.method !== "POST") {
-    send(res, 405, { error: "Faqat POST so‘rovi qabul qilinadi." });
-    return;
-  }
-  if (!env.apiKey) {
-    send(res, 503, {
-      error: "AI kaliti hali ulanmagan. Kalit berilgach javob shu yerda chiqadi.",
-      code: "missing_key",
-    });
-    return;
-  }
+export function readChatEnv(source: NodeJS.ProcessEnv = process.env): ChatEnv {
+  return {
+    apiKey: source.AI_API_KEY || source.GEMINI_API_KEY || "",
+    apiUrl: source.AI_API_URL || "",
+    model: source.AI_MODEL || "",
+  };
+}
 
-  let payload: { messages?: unknown; lang?: unknown; context?: unknown };
-  try {
-    const raw = await readBody(req);
-    payload = JSON.parse(raw || "{}") as typeof payload;
-  } catch {
-    send(res, 400, { error: "So‘rovni o‘qib bo‘lmadi." });
-    return;
+export async function runChat(
+  payload: { messages?: unknown; lang?: unknown; context?: unknown },
+  env: ChatEnv,
+) {
+  if (!env.apiKey) {
+    return {
+      status: 503,
+      body: {
+        error: "AI kaliti hali ulanmagan. Kalit berilgach javob shu yerda chiqadi.",
+        code: "missing_key",
+      },
+    };
   }
 
   const messages = cleanMessages(payload.messages);
   if (!messages.length || messages[messages.length - 1]?.role !== "user") {
-    send(res, 400, { error: "Savol matnini yozing." });
-    return;
+    return { status: 400, body: { error: "Savol matnini yozing." } };
   }
 
   const lang = payload.lang === "ru" ? "ru" : "uz";
@@ -363,15 +357,38 @@ async function handleChat(req: IncomingMessage, res: ServerResponse, env: ChatEn
       : await askOpenAi(resolved, lang, context, messages);
     console.log(`[ai-chat] ${resolved.gemini ? "gemini" : "openai"} ${result.status} ${Date.now() - started}ms reply=${result.reply ? "yes" : "no"}`);
     if (!result.ok || !result.reply) {
-      send(res, 502, { error: upstreamError(result.status) });
-      return;
+      return { status: 502, body: { error: upstreamError(result.status) } };
     }
-    send(res, 200, { reply: result.reply });
+    return { status: 200, body: { reply: result.reply } };
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";
     console.log(`[ai-chat] failed ${message}`);
-    send(res, 502, { error: "AI javobini olib bo‘lmadi. Keyinroq urinib ko‘ring." });
+    return { status: 502, body: { error: "AI javobini olib bo‘lmadi. Keyinroq urinib ko‘ring." } };
   }
+}
+
+async function handleChat(req: IncomingMessage, res: ServerResponse, env: ChatEnv) {
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+  if (req.method !== "POST") {
+    send(res, 405, { error: "Faqat POST so‘rovi qabul qilinadi." });
+    return;
+  }
+
+  let payload: { messages?: unknown; lang?: unknown; context?: unknown };
+  try {
+    const raw = await readBody(req);
+    payload = JSON.parse(raw || "{}") as typeof payload;
+  } catch {
+    send(res, 400, { error: "So‘rovni o‘qib bo‘lmadi." });
+    return;
+  }
+
+  const result = await runChat(payload, env);
+  send(res, result.status, result.body);
 }
 
 export function aiChatPlugin(env: ChatEnv): Plugin {
